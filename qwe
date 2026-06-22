@@ -1,0 +1,360 @@
+-- Services
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+
+-- ==========================================
+-- CONFIGURATION TIMERS & ASSETS
+-- ==========================================
+local AUDIO_BUILD_DELAY = 1.5      
+local POST_NORMAL_DELAY = 0
+local LOW_GRAVITY = 10
+local DEFAULT_GRAVITY = 35
+local IS_ACTIVE = false
+
+-- Asset IDs
+local SPACE_SKY_ID = "rbxassetid://131959432394432"
+local SOUND_OFF_ID = "rbxassetid://9"
+local SOUND_LOOP_ID = "rbxassetid://9112824733" 
+local SOUND_CHARGE_ID = "rbxassetid://75621660486159"    
+local SOUND_INSTANT_ID = "rbxassetid://128045261536587"  
+local SOUND_IMPACT_ID = "rbxassetid://72268417595029"   
+
+-- Store original settings to restore later
+local originalSunTexture = ""
+local originalSunRaysEnabled = true
+
+-- Active Tween Tracker (Prevents space from turning back on)
+local activeFadeTween = nil
+
+-- Create Sound Instances
+local sfxOff = Instance.new("Sound")
+sfxOff.SoundId = SOUND_OFF_ID
+sfxOff.Volume = 5
+sfxOff.Parent = Workspace
+
+-- Custom Charge Up Sound
+local sfxCharge = Instance.new("Sound")
+sfxCharge.SoundId = SOUND_CHARGE_ID
+sfxCharge.Volume = 1
+sfxCharge.Parent = Workspace
+
+-- Instant On Activation Sound
+local sfxInstant = Instance.new("Sound")
+sfxInstant.SoundId = SOUND_INSTANT_ID
+sfxInstant.Volume = 3
+sfxInstant.Parent = Workspace
+
+-- Pre-Impact Sound (Fires exactly 0.4s before the charge ends)
+local sfxImpact = Instance.new("Sound")
+sfxImpact.SoundId = SOUND_IMPACT_ID
+sfxImpact.Volume = 1
+sfxImpact.Parent = Workspace
+
+-- Looped Space Ambient Sound Instance
+local sfxLoop = Instance.new("Sound")
+sfxLoop.SoundId = SOUND_LOOP_ID
+sfxLoop.Volume = 1 
+sfxLoop.Looped = true
+sfxLoop.Parent = Workspace
+
+-- Add Echo effect to the loop
+local echoEffect = Instance.new("EchoSoundEffect")
+echoEffect.Delay = 0.3 
+echoEffect.Feedback = 0.5 
+echoEffect.WetLevel = 0.5 
+echoEffect.Parent = sfxLoop
+
+-- ==========================================
+-- SKYBOX PRE-SETUP
+-- ==========================================
+local normalSky = Lighting:FindFirstChildOfClass("Sky")
+if not normalSky then
+	normalSky = Instance.new("Sky")
+	normalSky.Name = "NormalSky"
+	normalSky.Parent = Lighting
+end
+
+-- Save the normal sky's sun texture ID before we alter anything
+originalSunTexture = normalSky.SunTextureId
+
+local spaceSky = Instance.new("Sky")
+spaceSky.Name = "ClientSpaceSky"
+spaceSky.SkyboxBk = SPACE_SKY_ID
+spaceSky.SkyboxDn = SPACE_SKY_ID
+spaceSky.SkyboxFt = SPACE_SKY_ID
+spaceSky.SkyboxLf = SPACE_SKY_ID
+spaceSky.SkyboxRt = SPACE_SKY_ID
+spaceSky.SkyboxUp = SPACE_SKY_ID
+spaceSky.CelestialBodiesShown = false 
+spaceSky.SunTextureId = ""            
+spaceSky.SunAngularSize = 0           
+spaceSky.Parent = script 
+
+-- Setup Color Correction Effect
+local colorCorrection = Lighting:FindFirstChild("ClientSpaceColors") or Instance.new("ColorCorrectionEffect")
+colorCorrection.Name = "ClientSpaceColors"
+colorCorrection.Enabled = true
+colorCorrection.Brightness = 0
+colorCorrection.Contrast = 0
+colorCorrection.Saturation = 0
+colorCorrection.TintColor = Color3.fromRGB(255, 255, 255)
+colorCorrection.Parent = Lighting
+
+-- Setup Bloom Effect
+local bloom = Lighting:FindFirstChild("ClientSpaceGlow") or Instance.new("BloomEffect")
+bloom.Name = "ClientSpaceGlow"
+bloom.Enabled = true
+bloom.Intensity = 0
+bloom.Size = 0
+bloom.Threshold = 1
+bloom.Parent = Lighting
+
+-- Create Core Activation Button
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "SpaceToggleGui"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = playerGui
+
+local toggleButton = Instance.new("TextButton")
+toggleButton.Size = UDim2.new(0, 150, 0, 50)
+toggleButton.Position = UDim2.new(0.109, 0, 0.85, 0)
+toggleButton.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+toggleButton.Text = "Activate Space"
+toggleButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleButton.Font = Enum.Font.SourceSansBold
+toggleButton.TextSize = 18
+toggleButton.BorderSizePixel = 0
+toggleButton.Parent = screenGui
+
+local uiCorner = Instance.new("UICorner")
+uiCorner.CornerRadius = UDim.new(0, 8)
+uiCorner.Parent = toggleButton
+
+-- Custom Complex Impact Sequence Function (For Toggling ON)
+local function playComplexImpactSequence()
+	local frameTime = 0.03
+	local fastInfo = TweenInfo.new(frameTime, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut)
+	
+	-- 1. Black Flash (1 frame)
+	local tBlack = TweenService:Create(colorCorrection, fastInfo, {
+		Contrast = 0, Saturation = -1, Brightness = -1, TintColor = Color3.fromRGB(0, 0, 0)
+	})
+	tBlack:Play()
+	tBlack.Completed:Wait()
+	
+	-- 2. Yellowish-Orangish Light Color (1 frame)
+	local tOrange = TweenService:Create(colorCorrection, fastInfo, {
+		Contrast = 0.5, Saturation = 0.8, Brightness = 0.3, TintColor = Color3.fromRGB(255, 170, 40)
+	})
+	tOrange:Play()
+	tOrange.Completed:Wait()
+	
+	-- 3. White Flash (1 frame)
+	local tWhite = TweenService:Create(colorCorrection, fastInfo, {
+		Contrast = 0, Saturation = 0, Brightness = 1, TintColor = Color3.fromRGB(255, 255, 255)
+	})
+	tWhite:Play()
+	tWhite.Completed:Wait()
+	
+	-- 4. Second Black Flash (1 frame)
+	local tBlack2 = TweenService:Create(colorCorrection, fastInfo, {
+		Contrast = 0, Saturation = -1, Brightness = -1, TintColor = Color3.fromRGB(0, 0, 0)
+	})
+	tBlack2:Play()
+	tBlack2.Completed:Wait()
+	
+	-- 5. Hit White Light instantly (1 frame)
+	local tWhiteLight = TweenService:Create(colorCorrection, fastInfo, {
+		Contrast = 0, Saturation = 0, Brightness = 0.8, TintColor = Color3.fromRGB(255, 255, 255)
+	})
+	tWhiteLight:Play()
+	tWhiteLight.Completed:Wait()
+	
+	-- 6. Cleanly FADE OUT the White Light back to perfectly NORMAL over 0.4 seconds
+	local tFadeOutInfo = TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	local tFadeOut = TweenService:Create(colorCorrection, tFadeOutInfo, {
+		Contrast = 0, Saturation = 0, Brightness = 0, TintColor = Color3.fromRGB(255, 215, 163)
+	})
+	tFadeOut:Play()
+	tFadeOut.Completed:Wait()
+end
+
+-- Custom Impact Sequence Function (For Toggling OFF)
+local function playDeactivationSequence()
+	local frameTime = 0.03
+	local fastInfo = TweenInfo.new(frameTime, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut)
+	
+	-- 1. Invert brightly (1 frame)
+	local tBrightInvert = TweenService:Create(colorCorrection, fastInfo, {
+		Contrast = -2, Saturation = 0.7, Brightness = 0.5, TintColor = Color3.fromRGB(160, 160, 160)
+	})
+	tBrightInvert:Play()
+	tBrightInvert.Completed:Wait()
+	
+	-- 2. Hit complete Black (1 frame)
+	local tBlack = TweenService:Create(colorCorrection, fastInfo, {
+		Contrast = 0, Saturation = -1, Brightness = -1, TintColor = Color3.fromRGB(0, 0, 0)
+	})
+	tBlack:Play()
+	tBlack.Completed:Wait()
+	
+	-- 3. Snap instantly into full white brightness flash right after the black flash
+	colorCorrection.Brightness = 1
+	colorCorrection.Contrast = 0
+	colorCorrection.Saturation = 0
+	colorCorrection.TintColor = Color3.fromRGB(255, 255, 255)
+	task.wait(0.01)
+end
+
+-- Function to handle the transition logic
+local function triggerTransition()
+	if not IS_ACTIVE then
+		IS_ACTIVE = true
+		toggleButton.Text = "Disable Space"
+		toggleButton.BackgroundColor3 = Color3.fromRGB(180, 130, 50)
+		
+		-- Instantly play activation sounds
+		sfxInstant:Play()
+		sfxCharge.Volume = 1
+		sfxCharge:Play()
+		
+		-- Queue up the heavy impact sound to play exactly 0.4 seconds before the charge ends (1.5 - 0.4 = 1.1s)
+		task.delay(0.445, function()
+			if IS_ACTIVE then
+				sfxImpact:Play()
+			end
+		end)
+		
+		-- 1. Build-up Warm Fade-In Sequence
+		local buildUpInfo = TweenInfo.new(AUDIO_BUILD_DELAY, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		local buildUpTween = TweenService:Create(colorCorrection, buildUpInfo, {
+			Brightness = 0.15,                          
+			TintColor = Color3.fromRGB(255, 240, 210)   
+		})
+		buildUpTween:Play()
+		
+		-- Wait until 0.3 seconds remain of the 1.5s build delay, then smoothly fade out the charge audio completely
+		task.wait(AUDIO_BUILD_DELAY - 0.3)
+		
+		local chargeFadeInfo = TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		local chargeFadeTween = TweenService:Create(sfxCharge, chargeFadeInfo, {Volume = 0})
+		chargeFadeTween:Play()
+		
+		-- Finish the final 0.2 seconds of silence for the audio build delay
+		task.wait(0.2)
+		sfxCharge:Stop()
+		
+		-- 2. Run activation frame sequence
+		playComplexImpactSequence()
+		
+		task.wait(POST_NORMAL_DELAY)
+		
+		-- 4. Pretty Bright Inverted Color Impact Frame
+		colorCorrection.Contrast = -2
+		colorCorrection.Saturation = 0.7
+		colorCorrection.Brightness = 0.5
+		colorCorrection.TintColor = Color3.fromRGB(160, 160, 160)
+		task.wait(0.03)
+		
+		-- 5. Full 3D World White Flash Impact (Space officially happens here!)
+		colorCorrection.Brightness = 1
+		colorCorrection.Contrast = 0
+		colorCorrection.Saturation = 0
+		colorCorrection.TintColor = Color3.fromRGB(255, 255, 255)
+		task.wait(0.01)
+		
+		-- Setup space loop sound and instantly start playing it
+		sfxLoop.Volume = 1
+		sfxLoop:Play()
+		
+		-- Disable SunRays (glare beams) if they exist
+		local sunRays = Lighting:FindFirstChildOfClass("SunRaysEffect")
+		if sunRays then
+			originalSunRaysEnabled = sunRays.Enabled
+			sunRays.Enabled = false
+		end
+		
+		-- 6. Instantly switch skyboxes hidden by the bright flash
+		normalSky.Parent = script
+		spaceSky.Parent = Lighting
+		
+		Workspace.Gravity = LOW_GRAVITY
+		
+		bloom.Intensity = 0.25 
+		bloom.Size = 8       
+		bloom.Threshold = 0.75 
+		
+		-- 7. Expanded Space Flash Fade Out over exactly 5 seconds down to target space ambient colors
+		local fadeTweenInfo = TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		activeFadeTween = TweenService:Create(colorCorrection, fadeTweenInfo, {
+			Brightness = 0.15, 
+			Contrast = 0.45,
+			Saturation = -0.15,
+			TintColor = Color3.fromRGB(255, 230, 185)
+		})
+		activeFadeTween:Play()
+		
+	else
+		IS_ACTIVE = false
+		toggleButton.Text = "Activate Space"
+		toggleButton.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+		
+		-- CRITICAL FIX: Kill the 5-second space background tween if it's still running
+		if activeFadeTween then
+			activeFadeTween:Cancel()
+			activeFadeTween = nil
+		end
+		
+		sfxOff:Play()
+		
+		-- Smoothly fade out the loop audio over 0.34 seconds matching the screen flash fade
+		local audioFadeInfo = TweenInfo.new(0.34, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		local audioFadeTween = TweenService:Create(sfxLoop, audioFadeInfo, {Volume = 0})
+		audioFadeTween:Play()
+		
+		-- Stop the sound instance directly after its audio fade finishes
+		task.delay(0.34, function()
+			if not IS_ACTIVE then
+				sfxLoop:Stop()
+			end
+		end)
+		
+		-- 1. Play your custom toggle-off visual sequence
+		playDeactivationSequence()
+		
+		-- Restore normal sky settings safely
+		normalSky.SunTextureId = originalSunTexture
+		
+		-- Restore SunRays back to their original state
+		local sunRays = Lighting:FindFirstChildOfClass("SunRaysEffect")
+		if sunRays then
+			sunRays.Enabled = originalSunRaysEnabled
+		end
+		
+		-- 2. Instantly return skybox back to your original normal setting while world is blinded by white
+		spaceSky.Parent = script
+		normalSky.Parent = Lighting
+		
+		Workspace.Gravity = DEFAULT_GRAVITY
+		
+		bloom.Intensity = 0
+		bloom.Size = 0
+		
+		-- 3. World Flash Fade Out over exactly 0.34 seconds back down to normal
+		local fadeTweenInfo = TweenInfo.new(0.34, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		local fadeTween = TweenService:Create(colorCorrection, fadeTweenInfo, {
+			Brightness = 0,
+			Contrast = 0,
+			Saturation = 0,
+			TintColor = Color3.fromRGB(255, 255, 255)
+		})
+		fadeTween:Play()
+	end
+end
+
+toggleButton.MouseButton1Click:Connect(triggerTransition)
